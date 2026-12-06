@@ -874,6 +874,23 @@ function Start-AgentForTask($task, $slot) {
     }
 }
 
+# GITNEXUS DIRT SELF-HEAL (22.11.2026): the finishing phase's `gitnexus analyze` rewrites the
+# counters in AGENTS.md/CLAUDE.md AND (re)generates .claude/skills/gitnexus/**/SKILL.md, detached,
+# after the push - so the NEXT board starts (or reaches its first merge) with a dirty main
+# checkout and every merge is skipped (board 7b, 22.11: task 7520 green on its branch, merge
+# skipped, 7530/7540 blocked). If the dirt is ONLY those files, commit them and go on; anything
+# else stays dirty and is reported by the caller. Returns the remaining porcelain lines.
+function Repair-GitnexusDirt($gitRoot) {
+    $dirt = @(& git -C $gitRoot status --porcelain 2>$null)
+    if ($dirt.Count -eq 0) { return @() }
+    $other = @($dirt | Where-Object { $_ -notmatch '^\s*(M|\?\?|A)\s+((AGENTS|CLAUDE)\.md|\.claude/skills/gitnexus/)' })
+    if ($other.Count -gt 0) { return $dirt }
+    & git -C $gitRoot add -- AGENTS.md CLAUDE.md .claude/skills/gitnexus 2>$null
+    & git -C $gitRoot commit -m "chore: gitnexus re-index headers and skills" --quiet 2>$null
+    Write-Host "[i] Repo at '$gitRoot': leftover gitnexus files auto-committed (headers / .claude/skills/gitnexus from a previous finish_index)" -ForegroundColor Cyan
+    return @(& git -C $gitRoot status --porcelain 2>$null)
+}
+
 function Set-TaskPassed($id) {
     # single-writer update of the shared board (only the orchestrator ever writes tasks.json)
     $tasks = Read-Tasks
@@ -916,7 +933,8 @@ function Complete-Agent($info) {
         # returns '' on git 2.21 -> every merge got skipped as "on '' expected 'main'").
         # Detached HEAD returns literal 'HEAD' which correctly fails the branch check.
         $cur = (& git -C $info.gitRoot rev-parse --abbrev-ref HEAD 2>$null)
-        $dirty = (& git -C $info.gitRoot status --porcelain 2>$null)
+        # gitnexus leftovers (headers / .claude/skills/gitnexus) are auto-committed first; anything else = dirty
+        $dirty = @(Repair-GitnexusDirt $info.gitRoot)
         if ($cur -ne $info.baseBranch) {
             Write-Host "[!] Task #$($t.id): main checkout is on '$cur' (expected '$($info.baseBranch)') - MERGE SKIPPED. Branch kept: $($info.branch)" -ForegroundColor Yellow
             $outcome = "merge_skipped"
@@ -1080,6 +1098,42 @@ function Complete-Agent($info) {
                 return "failed"
             }
 
+            # CLOUDFLARE CHALLENGE (13.11.2026, rwclab run): "Failed to authenticate. API Error:
+            # 403 Attention Required! | Cloudflare" — бърза поредица НОВИ CLI сесии (5 слота плюс
+            # retry-та през ~18 с) си докарва WAF challenge вместо API отговор. НЕ е вина на
+            # агента и НЕ се лекува с незабавен retry: следващият опит удря същата стена, а
+            # понеже шаблонът отдолу не го познава, отива във FAIL бюджета. Точно така таск #2000
+            # изгоря 4/4 за 56 секунди, след като ДВА предишни опита бяха работили нормално.
+            # Затова: преходно, но със ЗАБАВЯНЕ (незабавният re-queue е част от проблема).
+            # fastFails НЕ се нулира нарочно — трайна блокада трябва да спре run-а шумно за ~10
+            # минути, а не да го остави да се върти цяла нощ.
+            if ($apiTail -match 'Attention Required|Cloudflare') {
+                $n = $script:timeoutCounts[$t.id]; if (-not $n) { $n = 0 }
+                if ($n -lt $maxTimeoutRequeues) {
+                    $script:timeoutCounts[$t.id] = $n + 1
+                    Save-RetryContext $t.id "resume" "CLOUDFLARE 403 CHALLENGE - предишният агент НЕ стигна до API-то (challenge страница вместо отговор). Това не е провал на работата: worktree-ът е ЗАПАЗЕН. Пусни git status/diff и продължи оттам, докъдето е стигнато."
+                    Write-Host "[~] Task #$($t.id): Cloudflare 403 challenge (not an agent failure) - backing off 3 min, then RE-QUEUE on timeout budget ($($n + 1)/$maxTimeoutRequeues), fail budget untouched" -ForegroundColor Yellow
+                    Write-Host "    Ако се повтаря: VPN/прокси или твърде много едновременни сесии - смъкни swarm.agents." -ForegroundColor DarkYellow
+                    Start-Sleep -Seconds 180
+                    Release-Claim $t.id
+                    return "timeout_requeue"
+                }
+            }
+
+            # ИЗТЕКЪЛ ВХОД (13.11.2026): "Failed to authenticate" БЕЗ Cloudflare маркер не е
+            # преходно - всеки таск ще умре мигновено по същата причина. FATAL с точния лек,
+            # вместо 4 изгорени опита на таск.
+            if ($apiTail -match 'Failed to authenticate') {
+                $script:fastFails = 99   # спира run-а на следващата проверка в главния цикъл
+                Write-Host ""
+                Write-Host "[X] FATAL: claude CLI cannot authenticate (not a task failure)." -ForegroundColor Red
+                Write-Host "    $($apiTail -split "`n" | Where-Object { $_ -match 'authenticate' } | Select-Object -First 1)" -ForegroundColor Red
+                Write-Host "    Fix: claude -p 'say OK'  -> ако и то пада, влез наново (/login) и провери VPN/прокси." -ForegroundColor Red
+                Write-Host ""
+                Release-Claim $t.id
+                return "failed"
+            }
+
             if ($apiTail -match 'API Error:\s*(529|5\d\d\s+Overloaded|Connection closed|Overloaded)') {
                 $n = $script:timeoutCounts[$t.id]; if (-not $n) { $n = 0 }
                 if ($n -lt $maxTimeoutRequeues) {
@@ -1131,15 +1185,8 @@ foreach ($t0 in (Read-Tasks)) {
             # време) -> завареното мръсно дърво би SKIP-нало всички merges. Ако мръсотията е
             # САМО тези два файла - комитни ги и продължи; всичко друго си остава фатално
             # мръсно и се улавя от merge проверката както досега.
-            $dirt0 = @(& git -C $gr0 status --porcelain 2>$null)
-            if ($dirt0.Count -gt 0) {
-                $nonHeader = @($dirt0 | Where-Object { $_ -notmatch '^\s*M\s+(AGENTS|CLAUDE)\.md$' })
-                if ($nonHeader.Count -eq 0) {
-                    & git -C $gr0 add -- AGENTS.md CLAUDE.md 2>$null
-                    & git -C $gr0 commit -m "chore: gitnexus re-index headers" --quiet 2>$null
-                    Write-Host "[i] Repo at '$gr0': leftover gitnexus header changes auto-committed (from a previous finish_index)" -ForegroundColor Cyan
-                }
-            }
+            # (22.11.2026: also .claude/skills/gitnexus/** - see Repair-GitnexusDirt; used at merge time too)
+            Repair-GitnexusDirt $gr0 | Out-Null
             $script:startShas[$gr0] = (& git -C $gr0 rev-parse HEAD 2>$null)
         }
     }

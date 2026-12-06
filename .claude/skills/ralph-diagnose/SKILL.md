@@ -31,14 +31,14 @@ RALPH_ROOT = директорията на ralph репото (тук: `D:\Downl
 - Чужд тест? Провери **на чист main в изолация** (`npx playwright test <spec> --grep "<име>"` от репото — ексклузивен порт!): пада и там → ФОСИЛ (заварена руина, напр. отпреди фича; поправя се на main от човек/ескалиран агент), минава → интеграционна регресия на таска;
 - ⚠ Baseline само на ексклузивен порт: `reuseExistingServer` + чужд сървър = мериш ГРЕШНОТО приложение (портове: 45279 = inventory/hero/spells, 45278 = combat).
 
-**MERGE SKIPPED:** главният checkout е мръсен или на друг branch → комитни/върни branch-а, нов run. Чест виновник: ръчни редакции по main по време на run.
+**MERGE SKIPPED:** главният checkout е мръсен или на друг branch → комитни/върни branch-а, нов run. Чест виновник: ръчни редакции по main по време на run. **Втори чест виновник (22.11.2026, board 7b):** finishing фазата на ПРЕДИШНИЯ борд пуска `gitnexus analyze` detached, който след push-а оставя `AGENTS.md`/`CLAUDE.md` променени и `.claude/skills/gitnexus/**/SKILL.md` untracked → следващият борд тръгва с мръсно дърво. От 22.11 `Repair-GitnexusDirt` в `ralph-swarm.ps1` ги комитва сам (при старт И при merge); ако пак видиш skip, виж `git status --porcelain` за ДРУГИ файлове. **Възстановяване на skip-нат зелен таск без нов опит:** `git -C <gitRoot> merge --no-ff ralph/task-<id> -m "ralph: merge task #<id> - <description>"` в главния checkout, после `passes: true` за таска в `tasks.json` (оркестраторът го чете наново при всеки запис), нов run за зависимите (в ТЕКУЩАТА сесия skip-натият таск е във `$failedIds` и зависимите му остават blocked до рестарт). Worktree/branch на таска се чистят ръчно: `git worktree remove`, `git branch -d`.
 
 **MERGE CONFLICT:** новата машина re-queue-ва в conflict режим (агентът merge-ва main в worktree-то си). Изчерпан бюджет → branch-ът чака ръчен resolve.
 
 **Fatal env (exit 4):** целият run спира моментално, тасковете НЕ са failed — оправи средата, пусни пак.
 
 ## Retry стълбицата (какво е правил всеки опит)
-`continue` (наследено worktree, в scope) → `escalate` (след `escalate_after`=2: scope-ът вдигнат за гейт-доказани провали, out-of-scope файловете са изброени в result summary — ПРЕГЛЕДАЙ ГИ) → `conflict` (merge мандат). Бюджет: `max_fail_retries`=4. Continuation значи: worktree/branch се пазят — работата НЕ е губена, дори при failed.
+`continue` (наследено worktree, в scope) → `escalate` (след `escalate_after`=1 от 16.11.2026, беше 2: scope-ът вдигнат за гейт-доказани провали, out-of-scope файловете са изброени в result summary — ПРЕГЛЕДАЙ ГИ) → `conflict` (merge мандат). Бюджет: `max_fail_retries`=6 (беше 4). Continuation значи: worktree/branch се пазят — работата НЕ е губена, дори при failed.
 
 ## Машинни факти (тази машина)
 git 2.21 (без `--show-current`); PS 5.1 (ANSI parsing на no-BOM .ps1 — ASCII only в скриптовете; pipeline→ConvertTo-Json капанът); npm ci изисква байт-точен lockfile; playwright version bump иска `npx playwright install`; фосилният патърн на monk: xp+long-rest тестове отпреди multiclass модала.
@@ -112,3 +112,52 @@ out of usage credits · resets <час>
 **Проверявай с таблица на истинност, не на око.** Скрипт, който пуска новото условие срещу
 реалните низове (включително отрицателните случаи: „API Error: 529", обикновен провал), струва
 две минути и показва веднага дали си разширил шаблона твърде много.
+
+### Cloudflare 403 — третият нерaзпознат клас
+
+```
+Failed to authenticate. API Error: 403 Attention Required! | Cloudflare
+```
+Симптом: таск, който в предишните опити е РАБОТИЛ, изведнъж умира за секунди, retry-тата горят
+през ~18 с, и за по-малко от минута е 4/4 + FATAL „3 consecutive agents died". Причината не е в
+таска: бърза поредица НОВИ CLI сесии (слотове + незабавни retry-та) си докарва WAF challenge
+вместо API отговор.
+
+Старият преходен шаблон (`529|5\d\d Overloaded|Connection closed`) не го хваща → отива във FAIL
+бюджета → незабавен retry удря същата стена. **Закърпено в `ralph-swarm.ps1`** (преди 529 клона):
+- `Attention Required|Cloudflare` → преходно, **със `Start-Sleep 180` преди re-queue** на TIMEOUT
+  бюджета (незабавният re-queue е част от проблема), fail бюджетът остава непипнат. `fastFails`
+  НЕ се нулира нарочно — трайна блокада спира run-а шумно за ~10 мин, вместо да го върти цяла нощ;
+- `Failed to authenticate` БЕЗ Cloudflare маркер → FATAL с лек (`claude -p 'say OK'`, после
+  /login, после VPN/прокси). Иначе изтекъл вход гори по 4 опита на ВСЕКИ таск.
+
+**Редът на клоновете е част от поправката**: cli-too-old → cloudflare → auth → 529 → fail.
+Cloudflare съобщението СЪДЪРЖА „Failed to authenticate", тоест обърнеш ли двата, преходното
+състояние става FATAL.
+
+**Повтаря ли се:** смъкни `swarm.agents` (пикът на нови сесии е спусъкът) или провери VPN/прокси.
+И погледни ОЦЕЛЯЛОТО, преди да обявиш загуба — worktree-тата се пазят и при 4/4, а CONTINUATION
+продължава оттам (обикновено по-голямата част от работата е налична в worktree-то).
+
+### Поправка на board-а ПО ВРЕМЕ на run = състезание с незабавния retry
+Fail retry тръгва СЕКУНДИ след провала (claim → prompt файл в `%TEMP%\ralph-prompt-<id>.txt`
+се строи веднага от текущия tasks.json + retry/task-<id>.md). Поправиш ли board-а или retry
+бележката СЛЕД този момент, следващият опит върви със СТАРИЯ обхват и гори още един retry за
+същата причина. Правило: **първо спри swarm-а (или изчакай claim-а и сравни LastWriteTime на
+tasks.json с `%TEMP%\ralph-prompt-<id>.txt`), после поправяй.** Рестартът нулира fail броячите,
+а CONTINUATION пази worktree-то и commit-а на предишния опит — нищо не се губи.
+
+### Спрян оркестратор = board и git могат да се РАЗМИНАТ (13.11.2026)
+
+Ctrl+C/kill между merge-а и гейта оставя merge commit на integration branch-а, а в `tasks.json`
+таскът е още `passes:false`. Как се вижда: `git reflog show <mainBranch> -12` — последният запис е
+`merge ralph/task-N` БЕЗ последващ `reset` и без passes:true за N. (Гейт, който е минал червено,
+оставя `reset: moving to …` веднага след merge-а — това е нормалното „merge undone".)
+
+Какво се прави — същото, което оркестраторът не е довършил:
+1. пусни гейта на таска НА РЪКА върху текущия head, с командите от `verify` (през `cmd /c`, от
+   `location`, както го прави Invoke-VerifyGate);
+2. зелен → `passes:true` в board-а (скрипт, с BOM+CRLF, не на ръка в редактор);
+   червен → `git reset --hard <sha преди merge-а>` и остави таска pending — worktree-ът му е цял.
+Иначе рестартът го пуска като CONTINUATION върху вече слят код: обикновено се самоизлекува
+(празен commit → merge no-op → гейт), но изгаря един слот и един run на гейта за нищо.
