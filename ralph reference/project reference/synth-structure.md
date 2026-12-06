@@ -16,21 +16,25 @@ API-то командва което и да е Spotify устройство; SD
 
 ## Файлова карта
 
+(Състояние: board 10–100 е слят в `develop` — всички модули са реализирани, не са стъбове.)
+
+(Състояние: board 10–100 е слят в `develop` — всички модули са реализирани, не са стъбове.)
+
 ```
-index.html                     разметка-СКЕЛЕТ: header + контейнери, по един на модул (отровен файл)
+index.html                     разметка-скелет: header + контейнери, по един на модул (отровен файл)
 manifest.webmanifest           PWA манифест (standalone, тъмен)
 assets/icon.svg                иконата (SVG; PNG за iOS homescreen няма — не е таск)
-src/config.js                  CLIENT_ID, SCOPES, базови URL-и, STORAGE_PREFIX, redirectUri()  — ГОТОВ
-src/auth.js                    PKCE: login / handleRedirect / getAccessToken / logout          — таск auth
-src/spotify.js                 Web API клиент: devices, play, shuffle, playlists, state         — таск spotify
-src/scenes.js                  DEFAULT_SCENES, parsePlaylistRef, createSceneStore (localStorage) — таск scenes
-src/scene-grid.js              renderSceneGrid → #scenes                                        — таск scene-grid
-src/player-panel.js            renderDevices/#devices, renderNowPlaying/#now-playing, renderTransport/#transport — таск player
-src/settings-panel.js          renderSettings → <dialog id="settings">                          — таск settings
-src/ambience-engine.js         LAYERS, createAmbience (Web Audio, без DOM)                      — таск ambience-engine
-src/ambience-panel.js          renderAmbience → #ambience                                       — таск ambience-panel
-src/app.js                     bootstrap(): сглобката и състоянието                             — таск integration
-src/styles.css                 тема (токени готови), оформление                                 — таск styles
+src/config.js                  CLIENT_ID, SCOPES, базови URL-и, STORAGE_PREFIX, redirectUri()
+src/auth.js                    PKCE: login / handleRedirect / getAccessToken / logout
+src/spotify.js                 Web API клиент: devices, play, shuffle, playlists, state
+src/scenes.js                  DEFAULT_SCENES, parsePlaylistRef, createSceneStore (localStorage)
+src/scene-grid.js              renderSceneGrid → #scenes
+src/player-panel.js            renderDevices/#devices, renderNowPlaying/#now-playing, renderTransport/#transport
+src/settings-panel.js          renderSettings → <dialog id="settings">
+src/ambience-engine.js         LAYERS, createAmbience (Web Audio, без DOM)
+src/ambience-panel.js          renderAmbience → #ambience
+src/app.js                     bootstrap(): сглобката и състоянието
+src/styles.css                 тъмна touch-first тема и оформление (токени + панели)
 tests/dom.js                   помощници: loadPage(), blankWindow(), fakeStorage(), readFile()
 tests/*.test.js                node --test + jsdom
 scripts/serve.js               локален преглед на 127.0.0.1:45276 — НЕ от агент
@@ -145,8 +149,12 @@ id. Контейнерите са пинати в `index.html` от скелет
 
 ## Тестово състояние
 
-Скелет: **6 теста, зелени, ~1 с** (`tests/skeleton.test.js`: страница/контейнери/манифест;
-`tests/config.test.js`: client id, scope-ове, `redirectUri`). Всеки таск носи своя
+След board 10–100 (слят в `develop`, всички модули са реализирани): **132 теста, 12 файла,
+всички зелени, ~1.4 с**. По файлове: `skeleton` 3 (страница/контейнери/манифест), `config` 3
+(client id, scope-ове, `redirectUri`), `auth` 15, `spotify` 14, `scenes` 12, `scene-grid` 6,
+`player-panel` 7, `settings-panel` 9, `ambience-engine` 8, `ambience-panel` 5, `styles` 7
+(статични проверки на `styles.css`: --tap ≥56px, reduced-motion, `[hidden]`, без светла тема),
+`app` 17 (интеграция). Всеки таск носи своя
 `tests/<модул>.test.js`. Web Audio се тества с фалшив `AudioContext` (записва създадените
 възли и връзките им); DOM модулите — през `blankWindow()` и ръчен контейнер.
 
