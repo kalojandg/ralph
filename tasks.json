@@ -1,402 +1,420 @@
-[
-  {
-    "id": 10,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "auth",
-    "model": "heavy",
-    "dependsOn": [],
-    "files": [
-      "src/auth.js",
-      "tests/auth.test.js"
-    ],
-    "description": "feat(auth): Spotify PKCE login, token exchange, refresh and logout",
-    "specRef": "synth-structure.md «Как работи Spotify страната» (Auth) + «Персистенция» + «Зони на собственост»",
-    "tddWorkflow": true,
-    "notes": "Реализираш createAuth(...) по договора в JSDoc-а на src/auth.js (прочети го — сигнатурите са замразени).\nНищо не пипа DOM — само storage, fetchImpl, cryptoImpl, locationImpl.\n\nФАКТИ ЗА ПРОТОКОЛА (от structure reference-а, дословно):\n- login(): verifier = 64 знака от [A-Za-z0-9-._~] през cryptoImpl.getRandomValues; challenge =\n  base64url(SHA-256(verifier)) БЕЗ '=' (cryptoImpl.subtle.digest('SHA-256', bytes)); state = 16 случайни\n  hex знака; пази { verifier, state } под STORAGE_PREFIX+'pkce'; пренасочва с locationImpl.assign(\n  ACCOUNTS_BASE + '/authorize?' + params): client_id, response_type=code, redirect_uri, scope (join ' '),\n  code_challenge_method=S256, code_challenge, state.\n- handleRedirect(): чете locationImpl.search; няма ?code → false. state ≠ записания → хвърля Error.\n  POST ACCOUNTS_BASE+'/api/token', Content-Type application/x-www-form-urlencoded, body\n  grant_type=authorization_code&code&redirect_uri&client_id&code_verifier → пази\n  { access_token, refresh_token, expires_at: now + expires_in*1000 } под STORAGE_PREFIX+'auth', трие 'pkce',\n  чисти адреса: historyImpl.replaceState(null, '', redirectUri) → true.\n- getAccessToken({forceRefresh}): няма сесия → null; изтича до 60 с или forceRefresh → POST /api/token с\n  grant_type=refresh_token&refresh_token&client_id; отговорът носи НОВ refresh_token (PKCE ротация) — пази\n  го; ако липсва в отговора, остава старият. Провал на refresh (4xx) → logout() и null.\n- isLoggedIn() = има сесия в storage. logout() = трие 'auth' и 'pkce'.\n\nДопълнителни опции по избор (АДИТИВНИ, не чупят договора): historyImpl (default globalThis.history),\nnow (default Date.now). Всички storage четения в try/catch; счупен storage = „не си влязъл\".\n\nТЕСТОВЕ (tests/auth.test.js) с fakeStorage() от tests/dom.js, фалшив fetch (записва url/method/headers/\nbody, връща подадени отговори) и РЕАЛНИЯ globalThis.crypto на Node (webcrypto е наличен, Node 24):\n(а) login() записва pkce и assign-ва URL с всички параметри, challenge == base64url(sha256(verifier));\n(б) handleRedirect без code → false, без заявка; (в) с code и съвпадащ state → POST с правилен body,\nсесия в storage, pkce изтрит, replaceState извикан, връща true; (г) грешен state → хвърля;\n(д) getAccessToken при валиден токен → не прави заявка; при изтичащ → refresh POST, новият\nrefresh_token е записан; при 400 на refresh → null и storage чист; (е) logout чисти.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "10.1",
-        "phase": "RECON",
-        "action": "Прочети src/auth.js (договора), src/config.js, tests/dom.js, tests/config.test.js (стила на спековете) и synth-structure.md «Как работи Spotify страната»."
-      },
-      {
-        "id": "10.2",
-        "phase": "RED",
-        "action": "Напиши tests/auth.test.js с твърденията (а)-(е) от notes — фалшив fetch, fakeStorage, фалшиви location/history обекти, реалният globalThis.crypto. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "10.3",
-        "phase": "GREEN",
-        "action": "Реализирай createAuth в src/auth.js по договора и фактите от notes; pkce помощниците (random, sha256, base64url) са вътрешни функции на модула."
-      },
-      {
-        "id": "10.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 20,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "spotify",
-    "model": "heavy",
-    "dependsOn": [],
-    "files": [
-      "src/spotify.js",
-      "tests/spotify.test.js"
-    ],
-    "description": "feat(spotify): Web API client for devices, playback, shuffle and playlists",
-    "specRef": "synth-structure.md «Как работи Spotify страната» (Web API таблицата + грешки)",
-    "tddWorkflow": true,
-    "notes": "Реализираш createSpotify(...) и ползваш вече дефинирания SpotifyError в src/spotify.js (договорът е в\nJSDoc-а — замразен). Endpoint-ите, методите, query/body формите и формите на отговорите са в таблицата\nна structure reference-а — ползвай ги ДОСЛОВНО (device_id като query параметър, context_uri + offset в\nbody на play, 204 на GET /me/player = null).\n\nВътрешен request(method, path, { query, body }) : добавя Authorization: Bearer <await getAccessToken()>,\nContent-Type application/json при body; 204/202 → undefined; 2xx с тяло → JSON; иначе хвърля\nSpotifyError(status, body.error?.reason ?? '', body.error?.message). 401 → getAccessToken({forceRefresh:true})\nи ЕДИН повторен опит. 429 → чака Retry-After секунди (опция sleepImpl, default промис със setTimeout —\nАДИТИВНА опция) и повтаря ВЕДНЪЖ. getAccessToken() → null → хвърля SpotifyError(401, 'NOT_LOGGED_IN').\n\nМапинг към договорните форми: Device {id,name,type,isActive:is_active,volumePercent:volume_percent};\nPlaylist {id,name,uri,imageUrl: images[0]?.url ?? null, trackTotal: tracks.total}; PlaybackState\n{isPlaying:is_playing, progressMs:progress_ms, durationMs:item.duration_ms, track:{name:item.name,\nartists:item.artists.map(a=>a.name), albumArt:item.album.images[0]?.url ?? null}, contextUri:context?.uri\n?? null, deviceId:device?.id ?? null, volumePercent:device?.volume_percent ?? null}; item null → track null.\ngetMyPlaylists обхожда next до null (limit=50). setShuffle и playContext подават device_id само ако е\nподаден. resume = PUT /me/player/play без body.\n\nТЕСТОВЕ (tests/spotify.test.js) с фалшив fetch, който записва [url, init] и връща Response-и по опашка\n(new Response(body, {status, headers}) е наличен в Node): (а) getDevices → мапинг и Bearer header;\n(б) playContext → PUT на точния URL с device_id в query и body {context_uri, offset:{position}};\n(в) setShuffle → state=true в query; (г) getPlaybackState 204 → null, 200 → мапинг (с и без item);\n(д) getMyPlaylists две страници → обединени; (е) 404 с reason NO_ACTIVE_DEVICE → SpotifyError с\nreason; (ж) 401 → forceRefresh и втори опит с новия токен; (з) 429 с Retry-After:1 → sleepImpl(1000)\nи втори опит; (и) getPlaylistTrackTotal → fields=tracks.total в query.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "20.1",
-        "phase": "RECON",
-        "action": "Прочети src/spotify.js (договора + SpotifyError), src/config.js (API_BASE), tests/dom.js и synth-structure.md таблицата с endpoint-ите."
-      },
-      {
-        "id": "20.2",
-        "phase": "RED",
-        "action": "Напиши tests/spotify.test.js с твърденията (а)-(и) от notes — фалшив fetch с опашка от Response-и, getAccessToken като stub функция. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "20.3",
-        "phase": "GREEN",
-        "action": "Реализирай createSpotify в src/spotify.js: вътрешен request() с 401/429 повторения, публичните методи с мапинга от notes."
-      },
-      {
-        "id": "20.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 30,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "scenes",
-    "model": "easy",
-    "dependsOn": [],
-    "files": [
-      "src/scenes.js",
-      "tests/scenes.test.js"
-    ],
-    "description": "feat(scenes): scene registry with playlist mapping persisted in localStorage",
-    "specRef": "synth-structure.md «Персистенция» (dnd-synth.scenes) + договора в src/scenes.js",
-    "tddWorkflow": true,
-    "notes": "DEFAULT_SCENES вече е в src/scenes.js — НЕ го променяй (id-тата са договор с всички UI модули).\nРеализираш parsePlaylistRef и createSceneStore по JSDoc договора.\n\nparsePlaylistRef(text): trim; приема 'spotify:playlist:<id>', 'https://open.spotify.com/playlist/<id>'\n(с произволен ?query и/или intl префикс /intl-bg/), и голо id; id = 22 знака [A-Za-z0-9]; всичко\nдруго (вкл. '' и null) → null. Връща винаги 'spotify:playlist:<id>'.\n\ncreateSceneStore({storage}): storage ключ STORAGE_PREFIX+'scenes' (от config.js), форма\n{ overrides: { [id]: { playlistUri } }, custom: Scene[] }. list() = DEFAULT_SCENES (копия, не същите\nобекти!) + custom, всяка с playlistUri от overrides ако има. setPlaylist(id, uriOrNull) — непозната\nсцена → хвърля; null/'' трие override-а. addScene({label,icon}) — id се ГЕНЕРИРА: 'custom-' + Date.now().toString(36) + случаен суфикс\n(уникален спрямо list()); label.trim() празен → хвърля; icon по избор ('' → '🎵'); връща сцената с\ncustom: true и playlistUri ''. Дефолтните сцени в list() НЯМАТ custom (или custom: false). removeScene(id)\n— дефолтна или непозната → хвърля; трие и override-а. reset() → изтрива ключа (вкл. потребителските). Четене/писане в try/catch — счупен storage = работи в паметта за сесията.\n\nТЕСТОВЕ (tests/scenes.test.js, fakeStorage): (а) list() връща 9 дефолтни с '' playlistUri и НЕ връща\nсъщите обекти като DEFAULT_SCENES (мутация не тече назад); (б) parsePlaylistRef за четирите форми +\nотхвърляне на боклук; (в) setPlaylist пази и list() го отразява след НОВ store върху същия storage;\n(г) setPlaylist(null) развързва; (д) addScene генерира уникални id-та, маркира custom: true, пази се и се чете от нов store; празен\nlabel хвърля; removeScene на дефолтна хвърля, на потребителска я маха заедно с override-а ѝ; (е) reset чисти ключа;\n(ж) storage, който хвърля → list() пак работи.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "30.1",
-        "phase": "RECON",
-        "action": "Прочети src/scenes.js, src/config.js (STORAGE_PREFIX), tests/dom.js (fakeStorage) и synth-structure.md «Персистенция»."
-      },
-      {
-        "id": "30.2",
-        "phase": "RED",
-        "action": "Напиши tests/scenes.test.js с твърденията (а)-(ж) от notes. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "30.3",
-        "phase": "GREEN",
-        "action": "Реализирай parsePlaylistRef и createSceneStore в src/scenes.js."
-      },
-      {
-        "id": "30.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 40,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "scene-grid",
-    "model": "easy",
-    "dependsOn": [],
-    "files": [
-      "src/scene-grid.js",
-      "tests/scene-grid.test.js"
-    ],
-    "description": "feat(scene-grid): touch-first scene buttons with active, busy and unmapped states",
-    "specRef": "synth-structure.md «Зони на собственост» + договора в src/scene-grid.js",
-    "tddWorkflow": true,
-    "notes": "Реализираш renderSceneGrid(container, { scenes, activeId, busyId, onSelect }) по JSDoc договора.\nРендерът е ИДЕМПОТЕНТЕН: всяко извикване прерисува съдържанието на container (container.replaceChildren\nили innerHTML='' + createElement), а клик-обработката е ЕДИН делегиран listener върху container,\nзакачен веднъж (пази маркер върху елемента, напр. container.dataset.sceneGridBound) и четящ текущия\nonSelect от последните props (пази ги в closure/WeakMap) — така повторен рендер не трупа listener-и.\nБутон: <button class=\"scene\" type=\"button\" data-scene=\"<id>\" data-testid=\"scene-<id>\" aria-pressed\n=\"true|false\"> със <span class=\"scene__icon\">icon</span><span class=\"scene__label\">label</span>;\nкласове scene--busy (busyId) и scene--unmapped (playlistUri === ''). onSelect получава ОБЕКТА сцена.\nБез inline стилове — стиловете са на styles таска, класовете са договорът.\n\nТЕСТОВЕ (tests/scene-grid.test.js, blankWindow() и контейнер <section>): (а) 9 бутона с правилни\ndata-scene/testid/текст; (б) aria-pressed само на activeId; (в) scene--busy и scene--unmapped;\n(г) клик → onSelect със сцената; (д) два последователни рендера → пак 9 бутона и САМО едно\nизвикване на onSelect при клик (няма дублиран listener); (е) клик върху span вътре в бутона също\nработи (closest('[data-scene]')).\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "40.1",
-        "phase": "RECON",
-        "action": "Прочети src/scene-grid.js, src/scenes.js (DEFAULT_SCENES формата), tests/dom.js (blankWindow) и rules/code-rules.md т.2-3."
-      },
-      {
-        "id": "40.2",
-        "phase": "RED",
-        "action": "Напиши tests/scene-grid.test.js с твърденията (а)-(е) от notes (dispatchEvent(new window.MouseEvent(\"click\", {bubbles:true}))). Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "40.3",
-        "phase": "GREEN",
-        "action": "Реализирай renderSceneGrid в src/scene-grid.js с делегиран listener и идемпотентен рендер."
-      },
-      {
-        "id": "40.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 50,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "player",
-    "model": "easy",
-    "dependsOn": [],
-    "files": [
-      "src/player-panel.js",
-      "tests/player-panel.test.js"
-    ],
-    "description": "feat(player): device picker, now-playing and transport panels",
-    "specRef": "synth-structure.md «Зони на собственост» + договора в src/player-panel.js",
-    "tddWorkflow": true,
-    "notes": "Реализираш renderDevices / renderNowPlaying / renderTransport по JSDoc договора в src/player-panel.js\n— три независими идемпотентни рендера, всеки в своя подаден контейнер. Listener-ите се закачат по\nсъщата схема като в scene-grid: един делегиран listener per контейнер, закачен веднъж, четящ\nпоследните props (маркер в dataset + props в WeakMap).\n\nrenderDevices: <select data-testid=\"device-select\"> с <option value=id> „name · type\"; selected =\nselectedId; ако няма selectedId, селектирана е isActive; празен devices → <p> „Отвори Spotify на някое\nустройство\" и бутон data-testid=\"device-refresh\"; бутонът refresh присъства ВИНАГИ. change → onSelect\n(value); click refresh → onRefresh().\nrenderNowPlaying: state null или state.track null → <p class=\"np__empty\">Нищо не свири</p>; иначе\n<img class=\"np__art\" src=albumArt alt=\"\"> (само ако albumArt), <strong data-testid=\"np-track\">,\n<span data-testid=\"np-artists\"> (join ', '), <progress data-testid=\"np-progress\" max=durationMs\nvalue=progressMs>.\nrenderTransport: бутони data-testid=\"play-pause\" (текст ⏸ при isPlaying, иначе ▶) и\ndata-testid=\"next\" (⏭), <input type=\"range\" data-testid=\"volume\" min=0 max=100 value=volume>; volume\nnull → disabled; input събитие → onVolume(Number(value)); клик → onPlayPause() / onNext().\nТекстове на български, без inline стилове; класове: devices__select, np__art, np__track,\nnp__artists, np__progress, transport__btn, transport__volume.\n\nТЕСТОВЕ (tests/player-panel.test.js, blankWindow()): по 2-3 твърдения на функция — рендер, събития,\nnull/празни състояния, идемпотентност (двоен рендер → един listener).\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "50.1",
-        "phase": "RECON",
-        "action": "Прочети src/player-panel.js (договора), src/spotify.js (формите Device/PlaybackState), tests/dom.js и rules/code-rules.md."
-      },
-      {
-        "id": "50.2",
-        "phase": "RED",
-        "action": "Напиши tests/player-panel.test.js: рендер/събития/празни състояния/идемпотентност за трите функции. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "50.3",
-        "phase": "GREEN",
-        "action": "Реализирай трите рендера в src/player-panel.js."
-      },
-      {
-        "id": "50.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 60,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "settings",
-    "model": "easy",
-    "dependsOn": [],
-    "files": [
-      "src/settings-panel.js",
-      "tests/settings-panel.test.js"
-    ],
-    "description": "feat(settings): scene-to-playlist assignment dialog with paste fallback",
-    "specRef": "synth-structure.md «Зони на собственост» + договора в src/settings-panel.js",
-    "tddWorkflow": true,
-    "notes": "Реализираш renderSettings(dialog, { scenes, playlists, onAssign, onAddScene, onRemoveScene, onReset, onLogout, onClose }) по JSDoc\nдоговора. Идемпотентен рендер в <dialog>; делегирани listener-и, закачени веднъж (схемата от\nscene-grid: dataset маркер + последни props).\n\nСъдържание: <h2>Настройки</h2>; <ul class=\"settings__list\"> с <li> per сцена: <span>icon label</span>,\n<select data-testid=\"assign-<id>\"> с първа <option value=\"\">— няма —</option> и по една option per\nplaylist (value=uri, текст name, selected ако === scene.playlistUri); ако scene.playlistUri не е сред\nplaylists (плейлист, пуснат като линк), добави option с value=uri и текст „(линк)\" селектирана;\n<input type=\"text\" data-testid=\"paste-<id>\" placeholder=\"…или пусни линк/URI\">; ако scene.custom === true\n— и бутон data-testid=\"remove-<id>\" („✕\") → onRemoveScene(id). Събития: change на select →\nonAssign(id, value || null); change на input → onAssign(id, input.value) и input.value=''.\nПод списъка форма „Нова сцена\" (<form class=\"settings__new\">): <input data-testid=\"new-scene-label\"\nplaceholder=\"Име\" maxlength=24>, <input data-testid=\"new-scene-icon\" placeholder=\"Емоджи\" maxlength=4>,\nбутон type=\"button\" data-testid=\"new-scene-add\" („Добави сцена\") → onAddScene({ label, icon }) само ако\nlabel.trim() не е празен, после полетата се чистят. Това е ЕДИНСТВЕНИЯТ начин потребителят да добавя\nсцени — без автоматика, без търсене.\nДолу: бутони data-testid=\"settings-reset\" („Нулирай сцените\"), data-testid=\"settings-logout\"\n(„Излез от Spotify\"), data-testid=\"settings-close\" („Готово\"). Диалогът НЕ се отваря/затваря от\nмодула (app.js прави dialog.showModal()/close()); onClose само се вика.\n⚠ jsdom няма showModal — не го викай тук.\n\nТЕСТОВЕ (tests/settings-panel.test.js, blankWindow(), <dialog> елемент): (а) ред за всяка сцена с\nправилни option-и и selected; (б) непознат uri → option „(линк)\"; (в) change на select → onAssign\n(id, uri) и с '' → null; (г) change на input → onAssign(id, текст) и полето се чисти; (д) трите бутона викат callback-ите си; (е) двоен рендер → един listener; (ж) remove бутон има само\nпри custom сцени и вика onRemoveScene(id); (з) формата: празно име → onAddScene НЕ се вика; с име →\nonAddScene({label, icon}) и полетата са празни след това.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "60.1",
-        "phase": "RECON",
-        "action": "Прочети src/settings-panel.js, src/scenes.js (Scene формата), src/spotify.js (Playlist формата), tests/dom.js."
-      },
-      {
-        "id": "60.2",
-        "phase": "RED",
-        "action": "Напиши tests/settings-panel.test.js с твърденията (а)-(е). Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "60.3",
-        "phase": "GREEN",
-        "action": "Реализирай renderSettings в src/settings-panel.js."
-      },
-      {
-        "id": "60.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 70,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "ambience-engine",
-    "model": "heavy",
-    "dependsOn": [],
-    "files": [
-      "src/ambience-engine.js",
-      "tests/ambience-engine.test.js"
-    ],
-    "description": "feat(ambience-engine): procedural rain, wind, fire and drone layers with Web Audio",
-    "specRef": "synth-structure.md «Зони на собственост» + «Потокът на една сцена» т.6 + договора в src/ambience-engine.js",
-    "tddWorkflow": true,
-    "notes": "Реализираш createAmbience({ createContext }) по JSDoc договора — чиста Web Audio синтеза, НУЛА аудио\nфайлове, НУЛА DOM. LAYERS е даден и не се променя.\n\nАРХИТЕКТУРА: за всеки слой един master GainNode (gain = level, начално 0) → ctx.destination; слоят се\n„пуска\" като level-ът му се подаде към gain-а (setTargetAtTime(level, now, 0.3) — плавно). setLevel\nпреди start() само пази стойността. start(): при първо извикване createContext(); ако ctx.state ===\n'suspended' → await ctx.resume(); строи графа ВЕДНЪЖ; isRunning()=true. stop(): всички master gain\n→ 0 (setTargetAtTime), спира планиращите таймери, isRunning()=false; контекстът и възлите остават (\nповторен start() само вдига нивата).\n\nСИНТЕЗА (ориентир — звукът е по твоя преценка, но графът трябва да е този вид):\n- шумов буфер: ctx.createBuffer(1, sampleRate*2, sampleRate), запълнен с бял шум; brown шум =\n  интегриран бял (x += 0.02*white; x /= 1.02; *3.5). Източник: createBufferSource, loop=true, start().\n- rain: бял шум → BiquadFilter bandpass ~2500 Hz, Q 0.5 → highpass 800 → master. Капки: на всеки\n  120-400 ms (setTimeout верига) кратък burst — бял шум през bandpass 4-8 kHz с gain envelope\n  0→0.4→0 за 30 ms.\n- wind: brown шум → lowpass, чиято frequency се модулира от LFO (OscillatorNode 0.08 Hz → GainNode\n  300 → filter.frequency, базова 500 Hz) → master.\n- fire: brown шум → lowpass 400 Hz → master; пукане: на 60-300 ms кратък burst (бял шум, highpass\n  3000, envelope 15 ms, случайна амплитуда 0.2-0.6).\n- drone: два OscillatorNode (sawtooth 55 Hz и triangle 82.41 Hz, detune ±6 цента) → lowpass 240 Hz\n  с LFO 0.05 Hz върху frequency (±120) → master. Гласност на drone master = level*0.5 (гръмък е).\nТаймерите (setTimeout) се пазят в масив/Set и се чистят в stop(); setTimer/clearTimer са опции по\nизбор (АДИТИВНИ) с default globalThis.setTimeout/clearTimeout, за да са тестваеми.\n\nТЕСТОВЕ (tests/ambience-engine.test.js): напиши ФАЛШИВ AudioContext в спека (не в src): всеки create*\nвръща обект с connect(dest) (записва връзката), start/stop, параметри {value, setTargetAtTime,\nlinearRampToValueAtTime, setValueAtTime} като записващи обекти; createBuffer връща {getChannelData}\nс Float32Array; destination е маркер; state 'suspended' + resume() записва. Твърдения: (а) преди\nstart() createContext не е извикан и setLevel/getLevel работят; (б) start() създава контекста веднъж,\nвика resume(), isRunning; (в) всеки слой има път до destination (обходи записаните връзки от master\ngain-а); (г) setLevel('rain', .7) след start → setTargetAtTime върху master gain-а на rain с 0.7; (д)\nstop() → всички master gain към 0, таймерите изчистени (инжектирай setTimer/clearTimer броячи),\nisRunning false; (е) непознат layer id → хвърля.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "70.1",
-        "phase": "RECON",
-        "action": "Прочети src/ambience-engine.js (договора), tests/dom.js и rules/code-rules.md т.6. Web Audio API: AudioBufferSourceNode, BiquadFilterNode, OscillatorNode, GainNode, AudioParam.setTargetAtTime."
-      },
-      {
-        "id": "70.2",
-        "phase": "RED",
-        "action": "Напиши tests/ambience-engine.test.js с фалшивия AudioContext и твърденията (а)-(е). Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "70.3",
-        "phase": "GREEN",
-        "action": "Реализирай createAmbience в src/ambience-engine.js по архитектурата от notes — графът се строи веднъж, таймерите се чистят."
-      },
-      {
-        "id": "70.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 80,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "ambience-panel",
-    "model": "easy",
-    "dependsOn": [],
-    "files": [
-      "src/ambience-panel.js",
-      "tests/ambience-panel.test.js"
-    ],
-    "description": "feat(ambience-panel): ambience toggle and per-layer level sliders",
-    "specRef": "synth-structure.md «Зони на собственост» + договора в src/ambience-panel.js",
-    "tddWorkflow": true,
-    "notes": "Реализираш renderAmbience(container, { layers, levels, running, onLevel, onToggle }) по JSDoc договора.\nИдемпотентен рендер, делегирани listener-и закачени веднъж (схемата от scene-grid). Съдържание:\n<button type=\"button\" data-testid=\"ambience-toggle\" class=\"ambience__toggle\" aria-pressed=running>\n„Атмосфера: вкл\" / „Атмосфера: изкл\"; после <div class=\"ambience__layers\"> с по един <label\nclass=\"ambience__layer\"> per layer: <span>label</span><input type=\"range\" data-testid=\"ambience-<id>\"\nmin=0 max=100 step=1 value=Math.round((levels[id] ?? 0)*100)>. input събитие на range → onLevel(id,\nvalue/100); click на toggle → onToggle(). levels може да е непълен обект (липсващ слой = 0).\n\nТЕСТОВЕ (tests/ambience-panel.test.js, blankWindow(), LAYERS от src/ambience-engine.js — импортът е\nбезопасен, LAYERS е константа): (а) toggle текст/aria-pressed според running; (б) range per слой с\nправилна стойност, липсващ level → 0; (в) input → onLevel(id, 0.42) при value 42; (г) toggle клик →\nonToggle; (д) двоен рендер → един listener.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "80.1",
-        "phase": "RECON",
-        "action": "Прочети src/ambience-panel.js и src/ambience-engine.js (LAYERS), tests/dom.js, rules/code-rules.md."
-      },
-      {
-        "id": "80.2",
-        "phase": "RED",
-        "action": "Напиши tests/ambience-panel.test.js с твърденията (а)-(д). Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "80.3",
-        "phase": "GREEN",
-        "action": "Реализирай renderAmbience в src/ambience-panel.js."
-      },
-      {
-        "id": "80.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 90,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "styles",
-    "model": "easy",
-    "dependsOn": [],
-    "files": [
-      "src/styles.css",
-      "tests/styles.test.js"
-    ],
-    "description": "feat(styles): dark touch-first table layout for scenes, player, ambience and settings",
-    "specRef": "synth-structure.md «Отровен списък» (styles.css) + rules/code-rules.md",
-    "tddWorkflow": true,
-    "notes": "Единственият таск по src/styles.css. Токените в :root вече са там — ползвай ги, не измисляй нови\nцветове извън тях (може да добавиш токени). Винаги тъмна тема (игрална маса), без\nprefers-color-scheme светъл вариант. Таблет landscape е основният формат; телефон портрет трябва да\nе ползваем.\n\nКЛАСОВЕТЕ СА ДОГОВОР с модулите (те ги рисуват, ти ги обличаш — прочети JSDoc-а на всеки стъб и\nnotes-овете за класовете): .topbar/.brand/.topbar__status/.topbar__login/.topbar__settings;\n.page (grid: area-и devices / scenes / now-playing / transport / ambience); .scenes като grid от\n.scene бутони — 3 колони при ≥700px, 2 под това; .scene: min-height 112px (≥ var(--tap)), голям\n.scene__icon (2.2rem), .scene__label; .scene[aria-pressed=\"true\"] с accent рамка/фон;\n.scene--busy пулсира (keyframes, prefers-reduced-motion → без анимация); .scene--unmapped с\nнамалена наситеност и пунктирана рамка; .devices__select, .np__art (64px квадрат, radius),\n.np__track/.np__artists/.np__progress (progress на цялата ширина, accent); .transport__btn\n(min 56px, кръгли), .transport__volume; .ambience__toggle, .ambience__layers (grid 2 колони),\n.ambience__layer с range на цялата ширина; dialog.settings (max-width 640px, тъмен фон,\n::backdrop затъмнен), .settings__list, .settings__new (inputs + бутон в един ред), .settings__remove (малък ✕ бутон); .toast (fixed долу-център, [hidden] скрит, появяване с\nкратка анимация). Range и button с touch-action: manipulation; никакъв hover-only UI.\n\nТЕСТОВЕ (tests/styles.test.js, readFile('src/styles.css')): (а) няма url(http и @import (нищо\nотвън); (б) всеки клас от списъка по-горе се среща като селектор; (в) --tap остава ≥ 56px и\n.scene носи min-height; (г) има @media (prefers-reduced-motion: reduce); (д) има media query за\nколоните на .scenes; (е) селекторите не се закачат за data-testid.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "90.1",
-        "phase": "RECON",
-        "action": "Прочети src/styles.css, index.html (структурата и контейнерите), JSDoc-а на всички src/*.js стъбове за класовете, tests/dom.js (readFile)."
-      },
-      {
-        "id": "90.2",
-        "phase": "RED",
-        "action": "Напиши tests/styles.test.js с твърденията (а)-(е) — регекс проверки върху суровия CSS. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "90.3",
-        "phase": "GREEN",
-        "action": "Напиши стиловете в src/styles.css по notes."
-      },
-      {
-        "id": "90.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  },
-  {
-    "id": 100,
-    "category": "feature",
-    "repo": "synth",
-    "lane": "integration",
-    "model": "heavy",
-    "dependsOn": [
-      10,
-      20,
-      30,
-      40,
-      50,
-      60,
-      70,
-      80,
-      90
-    ],
-    "files": [
-      "src/app.js",
-      "tests/app.test.js"
-    ],
-    "description": "feat(app): wire auth, scenes, player, settings and ambience into the working dashboard",
-    "specRef": "synth-structure.md «Потокът на една сцена» + «Персистенция» (device, ambience) + «Как работи Spotify страната» (грешки)",
-    "tddWorkflow": true,
-    "notes": "Последният таск: сглобяваш ВСИЧКИ merged модули в src/app.js. Прочети реалните им реализации и\nспекове (вече са в worktree-то ти) — договорите са в JSDoc-а, но детайлите на събитията са в кода.\n\nbootstrap(deps = {}) с инжектируеми: document, storage (default обвивка около localStorage с\ntry/catch), fetchImpl (fetch), cryptoImpl (crypto), locationImpl (location), historyImpl (history),\ncreateContext (() => new AudioContext()), pollIntervalMs (POLL_INTERVAL_MS), setTimer/clearTimer.\nАвто-стартът в края на файла остава пазен с typeof document !== 'undefined' (под node е undefined →\nтестовете импортират безопасно и викат bootstrap(deps) ръчно); махни скелетния текст „Сцените идват\".\n\nСЪСТОЯНИЕ (едно обект в closure): devices, selectedDeviceId (storage 'dnd-synth.device'), scenes,\nactiveSceneId, busySceneId, playback, playlists, ambienceLevels (storage 'dnd-synth.ambience'),\nambienceRunning. Една render() функция прерисува всички панели от състоянието (рендерите са\nидемпотентни — това е смисълът).\n\nПОТОК — точно по «Потокът на една сцена» в structure reference-а, т.1-6: handleRedirect → не влязъл:\n#login видим, #auth-status празен, панелите скрити (hidden); влязъл: #login hidden, status „Spotify ✓\",\nзареждане на devices/playlists/scenes, poll на getPlaybackState с setTimer (пазиш id, чистиш го при\nlogout). Клик на сцена: без плейлист → toast + dialog.showModal() (ако showModal съществува);\nс плейлист → busy → device → setShuffle → getPlaylistTrackTotal (кеш Map per uri) → playContext с\nслучаен offset → active → веднага getPlaybackState → render. Грешки по т.5. Settings: onAssign\nминава през parsePlaylistRef (null при боклук → toast „Не е валиден плейлист\"); onAddScene → sceneStore.addScene(...) +\nrender (новият бутон се появява в грида веднага); onRemoveScene → sceneStore.removeScene(id), ако е\nактивната → activeSceneId = null; onReset → sceneStore.reset(); onLogout → auth.logout(), spiране на poll, render; onClose → dialog.close().\nTransport: play/pause по playback.isPlaying (pause/resume с selectedDeviceId), next, volume (403 →\ntoast „Устройството не поддържа сила на звука\"). Ambience: onLevel пази нивото в storage и вика\nengine.setLevel; onToggle → start()/stop(). #settings-toggle → showModal. toast(text): #toast\nтекст + hidden=false, скрива се след 3 с (setTimer).\n\nТЕСТОВЕ (tests/app.test.js): loadPage() от tests/dom.js дава document; фалшив fetch по URL/method\n(token endpoint, /me/player/devices, /me/playlists, /playlists/{id}, /me/player/shuffle, /me/player/play,\n/me/player → 204), fakeStorage предварително със сесия (валиден expires_at) и една сцена с плейлист,\nфалшив createContext (като в ambience-engine спека, или минимален), setTimer който НЕ пуска poll\n(записва). Твърдения: (а) без сесия → login видим, панели скрити; (б) със сесия → 9 бутона, device\nselect с устройствата, status текст; (в) клик на combat (вързан) → последователност shuffle → play с\ncontext_uri и device_id на активното устройство, aria-pressed на бутона; (г) клик на невързана\nсцена → toast видим, play НЕ е извикан; (д) NO_ACTIVE_DEVICE от play → toast + повторен GET devices;\n(е) ambience toggle → createContext извикан веднъж, ниво в storage след input.\nБез override на verify — пълният гейт е мрежата.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
-    "steps": [
-      {
-        "id": "100.1",
-        "phase": "RECON",
-        "action": "Прочети ВСИЧКИ src/*.js реализации и tests/*.test.js (как се мокват), index.html, synth-structure.md «Потокът на една сцена» и «Персистенция»."
-      },
-      {
-        "id": "100.2",
-        "phase": "RED",
-        "action": "Напиши tests/app.test.js с твърденията (а)-(е) от notes — цялата страница през loadPage(), всичко инжектирано. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
-      },
-      {
-        "id": "100.3",
-        "phase": "GREEN",
-        "action": "Реализирай bootstrap в src/app.js: състояние + render() + потокът на сцената + settings/transport/ambience wiring + toast."
-      },
-      {
-        "id": "100.4",
-        "phase": "DONE",
-        "action": "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
-      }
-    ],
-    "passes": false
-  }
+﻿[
+    {
+        "id":  10,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "auth",
+        "model":  "heavy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/auth.js",
+                      "tests/auth.test.js"
+                  ],
+        "description":  "feat(auth): Spotify PKCE login, token exchange, refresh and logout",
+        "specRef":  "synth-structure.md «Как работи Spotify страната» (Auth) + «Персистенция» + «Зони на собственост»",
+        "tddWorkflow":  true,
+        "notes":  "Реализираш createAuth(...) по договора в JSDoc-а на src/auth.js (прочети го — сигнатурите са замразени).\nНищо не пипа DOM — само storage, fetchImpl, cryptoImpl, locationImpl.\n\nФАКТИ ЗА ПРОТОКОЛА (от structure reference-а, дословно):\n- login(): verifier = 64 знака от [A-Za-z0-9-._~] през cryptoImpl.getRandomValues; challenge =\n  base64url(SHA-256(verifier)) БЕЗ \u0027=\u0027 (cryptoImpl.subtle.digest(\u0027SHA-256\u0027, bytes)); state = 16 случайни\n  hex знака; пази { verifier, state } под STORAGE_PREFIX+\u0027pkce\u0027; пренасочва с locationImpl.assign(\n  ACCOUNTS_BASE + \u0027/authorize?\u0027 + params): client_id, response_type=code, redirect_uri, scope (join \u0027 \u0027),\n  code_challenge_method=S256, code_challenge, state.\n- handleRedirect(): чете locationImpl.search; няма ?code → false. state ≠ записания → хвърля Error.\n  POST ACCOUNTS_BASE+\u0027/api/token\u0027, Content-Type application/x-www-form-urlencoded, body\n  grant_type=authorization_code\u0026code\u0026redirect_uri\u0026client_id\u0026code_verifier → пази\n  { access_token, refresh_token, expires_at: now + expires_in*1000 } под STORAGE_PREFIX+\u0027auth\u0027, трие \u0027pkce\u0027,\n  чисти адреса: historyImpl.replaceState(null, \u0027\u0027, redirectUri) → true.\n- getAccessToken({forceRefresh}): няма сесия → null; изтича до 60 с или forceRefresh → POST /api/token с\n  grant_type=refresh_token\u0026refresh_token\u0026client_id; отговорът носи НОВ refresh_token (PKCE ротация) — пази\n  го; ако липсва в отговора, остава старият. Провал на refresh (4xx) → logout() и null.\n- isLoggedIn() = има сесия в storage. logout() = трие \u0027auth\u0027 и \u0027pkce\u0027.\n\nДопълнителни опции по избор (АДИТИВНИ, не чупят договора): historyImpl (default globalThis.history),\nnow (default Date.now). Всички storage четения в try/catch; счупен storage = „не си влязъл\".\n\nТЕСТОВЕ (tests/auth.test.js) с fakeStorage() от tests/dom.js, фалшив fetch (записва url/method/headers/\nbody, връща подадени отговори) и РЕАЛНИЯ globalThis.crypto на Node (webcrypto е наличен, Node 24):\n(а) login() записва pkce и assign-ва URL с всички параметри, challenge == base64url(sha256(verifier));\n(б) handleRedirect без code → false, без заявка; (в) с code и съвпадащ state → POST с правилен body,\nсесия в storage, pkce изтрит, replaceState извикан, връща true; (г) грешен state → хвърля;\n(д) getAccessToken при валиден токен → не прави заявка; при изтичащ → refresh POST, новият\nrefresh_token е записан; при 400 на refresh → null и storage чист; (е) logout чисти.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "10.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/auth.js (договора), src/config.js, tests/dom.js, tests/config.test.js (стила на спековете) и synth-structure.md «Как работи Spotify страната»."
+                      },
+                      {
+                          "id":  "10.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/auth.test.js с твърденията (а)-(е) от notes — фалшив fetch, fakeStorage, фалшиви location/history обекти, реалният globalThis.crypto. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "10.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай createAuth в src/auth.js по договора и фактите от notes; pkce помощниците (random, sha256, base64url) са вътрешни функции на модула."
+                      },
+                      {
+                          "id":  "10.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  20,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "spotify",
+        "model":  "heavy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/spotify.js",
+                      "tests/spotify.test.js"
+                  ],
+        "description":  "feat(spotify): Web API client for devices, playback, shuffle and playlists",
+        "specRef":  "synth-structure.md «Как работи Spotify страната» (Web API таблицата + грешки)",
+        "tddWorkflow":  true,
+        "notes":  "Реализираш createSpotify(...) и ползваш вече дефинирания SpotifyError в src/spotify.js (договорът е в\nJSDoc-а — замразен). Endpoint-ите, методите, query/body формите и формите на отговорите са в таблицата\nна structure reference-а — ползвай ги ДОСЛОВНО (device_id като query параметър, context_uri + offset в\nbody на play, 204 на GET /me/player = null).\n\nВътрешен request(method, path, { query, body }) : добавя Authorization: Bearer \u003cawait getAccessToken()\u003e,\nContent-Type application/json при body; 204/202 → undefined; 2xx с тяло → JSON; иначе хвърля\nSpotifyError(status, body.error?.reason ?? \u0027\u0027, body.error?.message). 401 → getAccessToken({forceRefresh:true})\nи ЕДИН повторен опит. 429 → чака Retry-After секунди (опция sleepImpl, default промис със setTimeout —\nАДИТИВНА опция) и повтаря ВЕДНЪЖ. getAccessToken() → null → хвърля SpotifyError(401, \u0027NOT_LOGGED_IN\u0027).\n\nМапинг към договорните форми: Device {id,name,type,isActive:is_active,volumePercent:volume_percent};\nPlaylist {id,name,uri,imageUrl: images[0]?.url ?? null, trackTotal: tracks.total}; PlaybackState\n{isPlaying:is_playing, progressMs:progress_ms, durationMs:item.duration_ms, track:{name:item.name,\nartists:item.artists.map(a=\u003ea.name), albumArt:item.album.images[0]?.url ?? null}, contextUri:context?.uri\n?? null, deviceId:device?.id ?? null, volumePercent:device?.volume_percent ?? null}; item null → track null.\ngetMyPlaylists обхожда next до null (limit=50). setShuffle и playContext подават device_id само ако е\nподаден. resume = PUT /me/player/play без body.\n\nТЕСТОВЕ (tests/spotify.test.js) с фалшив fetch, който записва [url, init] и връща Response-и по опашка\n(new Response(body, {status, headers}) е наличен в Node): (а) getDevices → мапинг и Bearer header;\n(б) playContext → PUT на точния URL с device_id в query и body {context_uri, offset:{position}};\n(в) setShuffle → state=true в query; (г) getPlaybackState 204 → null, 200 → мапинг (с и без item);\n(д) getMyPlaylists две страници → обединени; (е) 404 с reason NO_ACTIVE_DEVICE → SpotifyError с\nreason; (ж) 401 → forceRefresh и втори опит с новия токен; (з) 429 с Retry-After:1 → sleepImpl(1000)\nи втори опит; (и) getPlaylistTrackTotal → fields=tracks.total в query.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "20.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/spotify.js (договора + SpotifyError), src/config.js (API_BASE), tests/dom.js и synth-structure.md таблицата с endpoint-ите."
+                      },
+                      {
+                          "id":  "20.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/spotify.test.js с твърденията (а)-(и) от notes — фалшив fetch с опашка от Response-и, getAccessToken като stub функция. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "20.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай createSpotify в src/spotify.js: вътрешен request() с 401/429 повторения, публичните методи с мапинга от notes."
+                      },
+                      {
+                          "id":  "20.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  30,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "scenes",
+        "model":  "easy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/scenes.js",
+                      "tests/scenes.test.js"
+                  ],
+        "description":  "feat(scenes): scene registry with playlist mapping persisted in localStorage",
+        "specRef":  "synth-structure.md «Персистенция» (dnd-synth.scenes) + договора в src/scenes.js",
+        "tddWorkflow":  true,
+        "notes":  "DEFAULT_SCENES вече е в src/scenes.js — НЕ го променяй (id-тата са договор с всички UI модули).\nРеализираш parsePlaylistRef и createSceneStore по JSDoc договора.\n\nparsePlaylistRef(text): trim; приема \u0027spotify:playlist:\u003cid\u003e\u0027, \u0027https://open.spotify.com/playlist/\u003cid\u003e\u0027\n(с произволен ?query и/или intl префикс /intl-bg/), и голо id; id = 22 знака [A-Za-z0-9]; всичко\nдруго (вкл. \u0027\u0027 и null) → null. Връща винаги \u0027spotify:playlist:\u003cid\u003e\u0027.\n\ncreateSceneStore({storage}): storage ключ STORAGE_PREFIX+\u0027scenes\u0027 (от config.js), форма\n{ overrides: { [id]: { playlistUri } }, custom: Scene[] }. list() = DEFAULT_SCENES (копия, не същите\nобекти!) + custom, всяка с playlistUri от overrides ако има. setPlaylist(id, uriOrNull) — непозната\nсцена → хвърля; null/\u0027\u0027 трие override-а. addScene({label,icon}) — id се ГЕНЕРИРА: \u0027custom-\u0027 + Date.now().toString(36) + случаен суфикс\n(уникален спрямо list()); label.trim() празен → хвърля; icon по избор (\u0027\u0027 → \u0027🎵\u0027); връща сцената с\ncustom: true и playlistUri \u0027\u0027. Дефолтните сцени в list() НЯМАТ custom (или custom: false). removeScene(id)\n— дефолтна или непозната → хвърля; трие и override-а. reset() → изтрива ключа (вкл. потребителските). Четене/писане в try/catch — счупен storage = работи в паметта за сесията.\n\nТЕСТОВЕ (tests/scenes.test.js, fakeStorage): (а) list() връща 9 дефолтни с \u0027\u0027 playlistUri и НЕ връща\nсъщите обекти като DEFAULT_SCENES (мутация не тече назад); (б) parsePlaylistRef за четирите форми +\nотхвърляне на боклук; (в) setPlaylist пази и list() го отразява след НОВ store върху същия storage;\n(г) setPlaylist(null) развързва; (д) addScene генерира уникални id-та, маркира custom: true, пази се и се чете от нов store; празен\nlabel хвърля; removeScene на дефолтна хвърля, на потребителска я маха заедно с override-а ѝ; (е) reset чисти ключа;\n(ж) storage, който хвърля → list() пак работи.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "30.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/scenes.js, src/config.js (STORAGE_PREFIX), tests/dom.js (fakeStorage) и synth-structure.md «Персистенция»."
+                      },
+                      {
+                          "id":  "30.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/scenes.test.js с твърденията (а)-(ж) от notes. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "30.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай parsePlaylistRef и createSceneStore в src/scenes.js."
+                      },
+                      {
+                          "id":  "30.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  40,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "scene-grid",
+        "model":  "easy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/scene-grid.js",
+                      "tests/scene-grid.test.js"
+                  ],
+        "description":  "feat(scene-grid): touch-first scene buttons with active, busy and unmapped states",
+        "specRef":  "synth-structure.md «Зони на собственост» + договора в src/scene-grid.js",
+        "tddWorkflow":  true,
+        "notes":  "Реализираш renderSceneGrid(container, { scenes, activeId, busyId, onSelect }) по JSDoc договора.\nРендерът е ИДЕМПОТЕНТЕН: всяко извикване прерисува съдържанието на container (container.replaceChildren\nили innerHTML=\u0027\u0027 + createElement), а клик-обработката е ЕДИН делегиран listener върху container,\nзакачен веднъж (пази маркер върху елемента, напр. container.dataset.sceneGridBound) и четящ текущия\nonSelect от последните props (пази ги в closure/WeakMap) — така повторен рендер не трупа listener-и.\nБутон: \u003cbutton class=\"scene\" type=\"button\" data-scene=\"\u003cid\u003e\" data-testid=\"scene-\u003cid\u003e\" aria-pressed\n=\"true|false\"\u003e със \u003cspan class=\"scene__icon\"\u003eicon\u003c/span\u003e\u003cspan class=\"scene__label\"\u003elabel\u003c/span\u003e;\nкласове scene--busy (busyId) и scene--unmapped (playlistUri === \u0027\u0027). onSelect получава ОБЕКТА сцена.\nБез inline стилове — стиловете са на styles таска, класовете са договорът.\n\nТЕСТОВЕ (tests/scene-grid.test.js, blankWindow() и контейнер \u003csection\u003e): (а) 9 бутона с правилни\ndata-scene/testid/текст; (б) aria-pressed само на activeId; (в) scene--busy и scene--unmapped;\n(г) клик → onSelect със сцената; (д) два последователни рендера → пак 9 бутона и САМО едно\nизвикване на onSelect при клик (няма дублиран listener); (е) клик върху span вътре в бутона също\nработи (closest(\u0027[data-scene]\u0027)).\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "40.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/scene-grid.js, src/scenes.js (DEFAULT_SCENES формата), tests/dom.js (blankWindow) и rules/code-rules.md т.2-3."
+                      },
+                      {
+                          "id":  "40.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/scene-grid.test.js с твърденията (а)-(е) от notes (dispatchEvent(new window.MouseEvent(\"click\", {bubbles:true}))). Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "40.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай renderSceneGrid в src/scene-grid.js с делегиран listener и идемпотентен рендер."
+                      },
+                      {
+                          "id":  "40.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  50,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "player",
+        "model":  "easy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/player-panel.js",
+                      "tests/player-panel.test.js"
+                  ],
+        "description":  "feat(player): device picker, now-playing and transport panels",
+        "specRef":  "synth-structure.md «Зони на собственост» + договора в src/player-panel.js",
+        "tddWorkflow":  true,
+        "notes":  "Реализираш renderDevices / renderNowPlaying / renderTransport по JSDoc договора в src/player-panel.js\n— три независими идемпотентни рендера, всеки в своя подаден контейнер. Listener-ите се закачат по\nсъщата схема като в scene-grid: един делегиран listener per контейнер, закачен веднъж, четящ\nпоследните props (маркер в dataset + props в WeakMap).\n\nrenderDevices: \u003cselect data-testid=\"device-select\"\u003e с \u003coption value=id\u003e „name · type\"; selected =\nselectedId; ако няма selectedId, селектирана е isActive; празен devices → \u003cp\u003e „Отвори Spotify на някое\nустройство\" и бутон data-testid=\"device-refresh\"; бутонът refresh присъства ВИНАГИ. change → onSelect\n(value); click refresh → onRefresh().\nrenderNowPlaying: state null или state.track null → \u003cp class=\"np__empty\"\u003eНищо не свири\u003c/p\u003e; иначе\n\u003cimg class=\"np__art\" src=albumArt alt=\"\"\u003e (само ако albumArt), \u003cstrong data-testid=\"np-track\"\u003e,\n\u003cspan data-testid=\"np-artists\"\u003e (join \u0027, \u0027), \u003cprogress data-testid=\"np-progress\" max=durationMs\nvalue=progressMs\u003e.\nrenderTransport: бутони data-testid=\"play-pause\" (текст ⏸ при isPlaying, иначе ▶) и\ndata-testid=\"next\" (⏭), \u003cinput type=\"range\" data-testid=\"volume\" min=0 max=100 value=volume\u003e; volume\nnull → disabled; input събитие → onVolume(Number(value)); клик → onPlayPause() / onNext().\nТекстове на български, без inline стилове; класове: devices__select, np__art, np__track,\nnp__artists, np__progress, transport__btn, transport__volume.\n\nТЕСТОВЕ (tests/player-panel.test.js, blankWindow()): по 2-3 твърдения на функция — рендер, събития,\nnull/празни състояния, идемпотентност (двоен рендер → един listener).\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "50.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/player-panel.js (договора), src/spotify.js (формите Device/PlaybackState), tests/dom.js и rules/code-rules.md."
+                      },
+                      {
+                          "id":  "50.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/player-panel.test.js: рендер/събития/празни състояния/идемпотентност за трите функции. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "50.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай трите рендера в src/player-panel.js."
+                      },
+                      {
+                          "id":  "50.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  60,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "settings",
+        "model":  "easy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/settings-panel.js",
+                      "tests/settings-panel.test.js"
+                  ],
+        "description":  "feat(settings): scene-to-playlist assignment dialog with paste fallback",
+        "specRef":  "synth-structure.md «Зони на собственост» + договора в src/settings-panel.js",
+        "tddWorkflow":  true,
+        "notes":  "Реализираш renderSettings(dialog, { scenes, playlists, onAssign, onAddScene, onRemoveScene, onReset, onLogout, onClose }) по JSDoc\nдоговора. Идемпотентен рендер в \u003cdialog\u003e; делегирани listener-и, закачени веднъж (схемата от\nscene-grid: dataset маркер + последни props).\n\nСъдържание: \u003ch2\u003eНастройки\u003c/h2\u003e; \u003cul class=\"settings__list\"\u003e с \u003cli\u003e per сцена: \u003cspan\u003eicon label\u003c/span\u003e,\n\u003cselect data-testid=\"assign-\u003cid\u003e\"\u003e с първа \u003coption value=\"\"\u003e— няма —\u003c/option\u003e и по една option per\nplaylist (value=uri, текст name, selected ако === scene.playlistUri); ако scene.playlistUri не е сред\nplaylists (плейлист, пуснат като линк), добави option с value=uri и текст „(линк)\" селектирана;\n\u003cinput type=\"text\" data-testid=\"paste-\u003cid\u003e\" placeholder=\"…или пусни линк/URI\"\u003e; ако scene.custom === true\n— и бутон data-testid=\"remove-\u003cid\u003e\" („✕\") → onRemoveScene(id). Събития: change на select →\nonAssign(id, value || null); change на input → onAssign(id, input.value) и input.value=\u0027\u0027.\nПод списъка форма „Нова сцена\" (\u003cform class=\"settings__new\"\u003e): \u003cinput data-testid=\"new-scene-label\"\nplaceholder=\"Име\" maxlength=24\u003e, \u003cinput data-testid=\"new-scene-icon\" placeholder=\"Емоджи\" maxlength=4\u003e,\nбутон type=\"button\" data-testid=\"new-scene-add\" („Добави сцена\") → onAddScene({ label, icon }) само ако\nlabel.trim() не е празен, после полетата се чистят. Това е ЕДИНСТВЕНИЯТ начин потребителят да добавя\nсцени — без автоматика, без търсене.\nДолу: бутони data-testid=\"settings-reset\" („Нулирай сцените\"), data-testid=\"settings-logout\"\n(„Излез от Spotify\"), data-testid=\"settings-close\" („Готово\"). Диалогът НЕ се отваря/затваря от\nмодула (app.js прави dialog.showModal()/close()); onClose само се вика.\n⚠ jsdom няма showModal — не го викай тук.\n\nТЕСТОВЕ (tests/settings-panel.test.js, blankWindow(), \u003cdialog\u003e елемент): (а) ред за всяка сцена с\nправилни option-и и selected; (б) непознат uri → option „(линк)\"; (в) change на select → onAssign\n(id, uri) и с \u0027\u0027 → null; (г) change на input → onAssign(id, текст) и полето се чисти; (д) трите бутона викат callback-ите си; (е) двоен рендер → един listener; (ж) remove бутон има само\nпри custom сцени и вика onRemoveScene(id); (з) формата: празно име → onAddScene НЕ се вика; с име →\nonAddScene({label, icon}) и полетата са празни след това.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "60.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/settings-panel.js, src/scenes.js (Scene формата), src/spotify.js (Playlist формата), tests/dom.js."
+                      },
+                      {
+                          "id":  "60.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/settings-panel.test.js с твърденията (а)-(е). Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "60.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай renderSettings в src/settings-panel.js."
+                      },
+                      {
+                          "id":  "60.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  70,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "ambience-engine",
+        "model":  "heavy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/ambience-engine.js",
+                      "tests/ambience-engine.test.js"
+                  ],
+        "description":  "feat(ambience-engine): procedural rain, wind, fire and drone layers with Web Audio",
+        "specRef":  "synth-structure.md «Зони на собственост» + «Потокът на една сцена» т.6 + договора в src/ambience-engine.js",
+        "tddWorkflow":  true,
+        "notes":  "Реализираш createAmbience({ createContext }) по JSDoc договора — чиста Web Audio синтеза, НУЛА аудио\nфайлове, НУЛА DOM. LAYERS е даден и не се променя.\n\nАРХИТЕКТУРА: за всеки слой един master GainNode (gain = level, начално 0) → ctx.destination; слоят се\n„пуска\" като level-ът му се подаде към gain-а (setTargetAtTime(level, now, 0.3) — плавно). setLevel\nпреди start() само пази стойността. start(): при първо извикване createContext(); ако ctx.state ===\n\u0027suspended\u0027 → await ctx.resume(); строи графа ВЕДНЪЖ; isRunning()=true. stop(): всички master gain\n→ 0 (setTargetAtTime), спира планиращите таймери, isRunning()=false; контекстът и възлите остават (\nповторен start() само вдига нивата).\n\nСИНТЕЗА (ориентир — звукът е по твоя преценка, но графът трябва да е този вид):\n- шумов буфер: ctx.createBuffer(1, sampleRate*2, sampleRate), запълнен с бял шум; brown шум =\n  интегриран бял (x += 0.02*white; x /= 1.02; *3.5). Източник: createBufferSource, loop=true, start().\n- rain: бял шум → BiquadFilter bandpass ~2500 Hz, Q 0.5 → highpass 800 → master. Капки: на всеки\n  120-400 ms (setTimeout верига) кратък burst — бял шум през bandpass 4-8 kHz с gain envelope\n  0→0.4→0 за 30 ms.\n- wind: brown шум → lowpass, чиято frequency се модулира от LFO (OscillatorNode 0.08 Hz → GainNode\n  300 → filter.frequency, базова 500 Hz) → master.\n- fire: brown шум → lowpass 400 Hz → master; пукане: на 60-300 ms кратък burst (бял шум, highpass\n  3000, envelope 15 ms, случайна амплитуда 0.2-0.6).\n- drone: два OscillatorNode (sawtooth 55 Hz и triangle 82.41 Hz, detune ±6 цента) → lowpass 240 Hz\n  с LFO 0.05 Hz върху frequency (±120) → master. Гласност на drone master = level*0.5 (гръмък е).\nТаймерите (setTimeout) се пазят в масив/Set и се чистят в stop(); setTimer/clearTimer са опции по\nизбор (АДИТИВНИ) с default globalThis.setTimeout/clearTimeout, за да са тестваеми.\n\nТЕСТОВЕ (tests/ambience-engine.test.js): напиши ФАЛШИВ AudioContext в спека (не в src): всеки create*\nвръща обект с connect(dest) (записва връзката), start/stop, параметри {value, setTargetAtTime,\nlinearRampToValueAtTime, setValueAtTime} като записващи обекти; createBuffer връща {getChannelData}\nс Float32Array; destination е маркер; state \u0027suspended\u0027 + resume() записва. Твърдения: (а) преди\nstart() createContext не е извикан и setLevel/getLevel работят; (б) start() създава контекста веднъж,\nвика resume(), isRunning; (в) всеки слой има път до destination (обходи записаните връзки от master\ngain-а); (г) setLevel(\u0027rain\u0027, .7) след start → setTargetAtTime върху master gain-а на rain с 0.7; (д)\nstop() → всички master gain към 0, таймерите изчистени (инжектирай setTimer/clearTimer броячи),\nisRunning false; (е) непознат layer id → хвърля.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "70.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/ambience-engine.js (договора), tests/dom.js и rules/code-rules.md т.6. Web Audio API: AudioBufferSourceNode, BiquadFilterNode, OscillatorNode, GainNode, AudioParam.setTargetAtTime."
+                      },
+                      {
+                          "id":  "70.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/ambience-engine.test.js с фалшивия AudioContext и твърденията (а)-(е). Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "70.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай createAmbience в src/ambience-engine.js по архитектурата от notes — графът се строи веднъж, таймерите се чистят."
+                      },
+                      {
+                          "id":  "70.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  80,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "ambience-panel",
+        "model":  "easy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/ambience-panel.js",
+                      "tests/ambience-panel.test.js"
+                  ],
+        "description":  "feat(ambience-panel): ambience toggle and per-layer level sliders",
+        "specRef":  "synth-structure.md «Зони на собственост» + договора в src/ambience-panel.js",
+        "tddWorkflow":  true,
+        "notes":  "Реализираш renderAmbience(container, { layers, levels, running, onLevel, onToggle }) по JSDoc договора.\nИдемпотентен рендер, делегирани listener-и закачени веднъж (схемата от scene-grid). Съдържание:\n\u003cbutton type=\"button\" data-testid=\"ambience-toggle\" class=\"ambience__toggle\" aria-pressed=running\u003e\n„Атмосфера: вкл\" / „Атмосфера: изкл\"; после \u003cdiv class=\"ambience__layers\"\u003e с по един \u003clabel\nclass=\"ambience__layer\"\u003e per layer: \u003cspan\u003elabel\u003c/span\u003e\u003cinput type=\"range\" data-testid=\"ambience-\u003cid\u003e\"\nmin=0 max=100 step=1 value=Math.round((levels[id] ?? 0)*100)\u003e. input събитие на range → onLevel(id,\nvalue/100); click на toggle → onToggle(). levels може да е непълен обект (липсващ слой = 0).\n\nТЕСТОВЕ (tests/ambience-panel.test.js, blankWindow(), LAYERS от src/ambience-engine.js — импортът е\nбезопасен, LAYERS е константа): (а) toggle текст/aria-pressed според running; (б) range per слой с\nправилна стойност, липсващ level → 0; (в) input → onLevel(id, 0.42) при value 42; (г) toggle клик →\nonToggle; (д) двоен рендер → един listener.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "80.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/ambience-panel.js и src/ambience-engine.js (LAYERS), tests/dom.js, rules/code-rules.md."
+                      },
+                      {
+                          "id":  "80.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/ambience-panel.test.js с твърденията (а)-(д). Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "80.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай renderAmbience в src/ambience-panel.js."
+                      },
+                      {
+                          "id":  "80.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  90,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "styles",
+        "model":  "easy",
+        "dependsOn":  [
+
+                      ],
+        "files":  [
+                      "src/styles.css",
+                      "tests/styles.test.js"
+                  ],
+        "description":  "feat(styles): dark touch-first table layout for scenes, player, ambience and settings",
+        "specRef":  "synth-structure.md «Отровен списък» (styles.css) + rules/code-rules.md",
+        "tddWorkflow":  true,
+        "notes":  "Единственият таск по src/styles.css. Токените в :root вече са там — ползвай ги, не измисляй нови\nцветове извън тях (може да добавиш токени). Винаги тъмна тема (игрална маса), без\nprefers-color-scheme светъл вариант. Таблет landscape е основният формат; телефон портрет трябва да\nе ползваем.\n\nКЛАСОВЕТЕ СА ДОГОВОР с модулите (те ги рисуват, ти ги обличаш — прочети JSDoc-а на всеки стъб и\nnotes-овете за класовете): .topbar/.brand/.topbar__status/.topbar__login/.topbar__settings;\n.page (grid: area-и devices / scenes / now-playing / transport / ambience); .scenes като grid от\n.scene бутони — 3 колони при ≥700px, 2 под това; .scene: min-height 112px (≥ var(--tap)), голям\n.scene__icon (2.2rem), .scene__label; .scene[aria-pressed=\"true\"] с accent рамка/фон;\n.scene--busy пулсира (keyframes, prefers-reduced-motion → без анимация); .scene--unmapped с\nнамалена наситеност и пунктирана рамка; .devices__select, .np__art (64px квадрат, radius),\n.np__track/.np__artists/.np__progress (progress на цялата ширина, accent); .transport__btn\n(min 56px, кръгли), .transport__volume; .ambience__toggle, .ambience__layers (grid 2 колони),\n.ambience__layer с range на цялата ширина; dialog.settings (max-width 640px, тъмен фон,\n::backdrop затъмнен), .settings__list, .settings__new (inputs + бутон в един ред), .settings__remove (малък ✕ бутон); .toast (fixed долу-център, [hidden] скрит, появяване с\nкратка анимация). Range и button с touch-action: manipulation; никакъв hover-only UI.\n\nТЕСТОВЕ (tests/styles.test.js, readFile(\u0027src/styles.css\u0027)): (а) няма url(http и @import (нищо\nотвън); (б) всеки клас от списъка по-горе се среща като селектор; (в) --tap остава ≥ 56px и\n.scene носи min-height; (г) има @media (prefers-reduced-motion: reduce); (д) има media query за\nколоните на .scenes; (е) селекторите не се закачат за data-testid.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "90.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети src/styles.css, index.html (структурата и контейнерите), JSDoc-а на всички src/*.js стъбове за класовете, tests/dom.js (readFile)."
+                      },
+                      {
+                          "id":  "90.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/styles.test.js с твърденията (а)-(е) — регекс проверки върху суровия CSS. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "90.3",
+                          "phase":  "GREEN",
+                          "action":  "Напиши стиловете в src/styles.css по notes."
+                      },
+                      {
+                          "id":  "90.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    },
+    {
+        "id":  100,
+        "category":  "feature",
+        "repo":  "synth",
+        "lane":  "integration",
+        "model":  "heavy",
+        "dependsOn":  [
+                          10,
+                          20,
+                          30,
+                          40,
+                          50,
+                          60,
+                          70,
+                          80,
+                          90
+                      ],
+        "files":  [
+                      "src/app.js",
+                      "tests/app.test.js"
+                  ],
+        "description":  "feat(app): wire auth, scenes, player, settings and ambience into the working dashboard",
+        "specRef":  "synth-structure.md «Потокът на една сцена» + «Персистенция» (device, ambience) + «Как работи Spotify страната» (грешки)",
+        "tddWorkflow":  true,
+        "notes":  "Последният таск: сглобяваш ВСИЧКИ merged модули в src/app.js. Прочети реалните им реализации и\nспекове (вече са в worktree-то ти) — договорите са в JSDoc-а, но детайлите на събитията са в кода.\n\nbootstrap(deps = {}) с инжектируеми: document, storage (default обвивка около localStorage с\ntry/catch), fetchImpl (fetch), cryptoImpl (crypto), locationImpl (location), historyImpl (history),\ncreateContext (() =\u003e new AudioContext()), pollIntervalMs (POLL_INTERVAL_MS), setTimer/clearTimer.\nАвто-стартът в края на файла остава пазен с typeof document !== \u0027undefined\u0027 (под node е undefined →\nтестовете импортират безопасно и викат bootstrap(deps) ръчно); махни скелетния текст „Сцените идват\".\n\nСЪСТОЯНИЕ (едно обект в closure): devices, selectedDeviceId (storage \u0027dnd-synth.device\u0027), scenes,\nactiveSceneId, busySceneId, playback, playlists, ambienceLevels (storage \u0027dnd-synth.ambience\u0027),\nambienceRunning. Една render() функция прерисува всички панели от състоянието (рендерите са\nидемпотентни — това е смисълът).\n\nПОТОК — точно по «Потокът на една сцена» в structure reference-а, т.1-6: handleRedirect → не влязъл:\n#login видим, #auth-status празен, панелите скрити (hidden); влязъл: #login hidden, status „Spotify ✓\",\nзареждане на devices/playlists/scenes, poll на getPlaybackState с setTimer (пазиш id, чистиш го при\nlogout). Клик на сцена: без плейлист → toast + dialog.showModal() (ако showModal съществува);\nс плейлист → busy → device → setShuffle → getPlaylistTrackTotal (кеш Map per uri) → playContext с\nслучаен offset → active → веднага getPlaybackState → render. Грешки по т.5. Settings: onAssign\nминава през parsePlaylistRef (null при боклук → toast „Не е валиден плейлист\"); onAddScene → sceneStore.addScene(...) +\nrender (новият бутон се появява в грида веднага); onRemoveScene → sceneStore.removeScene(id), ако е\nактивната → activeSceneId = null; onReset → sceneStore.reset(); onLogout → auth.logout(), spiране на poll, render; onClose → dialog.close().\nTransport: play/pause по playback.isPlaying (pause/resume с selectedDeviceId), next, volume (403 →\ntoast „Устройството не поддържа сила на звука\"). Ambience: onLevel пази нивото в storage и вика\nengine.setLevel; onToggle → start()/stop(). #settings-toggle → showModal. toast(text): #toast\nтекст + hidden=false, скрива се след 3 с (setTimer).\n\nТЕСТОВЕ (tests/app.test.js): loadPage() от tests/dom.js дава document; фалшив fetch по URL/method\n(token endpoint, /me/player/devices, /me/playlists, /playlists/{id}, /me/player/shuffle, /me/player/play,\n/me/player → 204), fakeStorage предварително със сесия (валиден expires_at) и една сцена с плейлист,\nфалшив createContext (като в ambience-engine спека, или минимален), setTimer който НЕ пуска poll\n(записва). Твърдения: (а) без сесия → login видим, панели скрити; (б) със сесия → 9 бутона, device\nselect с устройствата, status текст; (в) клик на combat (вързан) → последователност shuffle → play с\ncontext_uri и device_id на активното устройство, aria-pressed на бутона; (г) клик на невързана\nсцена → toast видим, play НЕ е извикан; (д) NO_ACTIVE_DEVICE от play → toast + повторен GET devices;\n(е) ambience toggle → createContext извикан веднъж, ниво в storage след input.\nБез override на verify — пълният гейт е мрежата.\n\nЧЕРВЕНИ ЛИНИИ (synth-structure.md): нула build/фреймуърк/CDN; src/config.js, index.html, package.json,\napp.js (освен integration) и tests/dom.js (освен адитивно) НЕ се пипат; договорът в JSDoc-а на стъба е\nЗАМРАЗЕН — нужна промяна → спри и докладвай; никакви истински мрежови заявки в тестовете.\nСредата за тестове е node --test + jsdom (tests/dom.js: loadPage, blankWindow, fakeStorage, readFile).\nПишеш САМО в files на таска. Commit message = description дословно.",
+        "steps":  [
+                      {
+                          "id":  "100.1",
+                          "phase":  "RECON",
+                          "action":  "Прочети ВСИЧКИ src/*.js реализации и tests/*.test.js (как се мокват), index.html, synth-structure.md «Потокът на една сцена» и «Персистенция»."
+                      },
+                      {
+                          "id":  "100.2",
+                          "phase":  "RED",
+                          "action":  "Напиши tests/app.test.js с твърденията (а)-(е) от notes — цялата страница през loadPage(), всичко инжектирано. Пусни npm test — новите твърдения ЧЕРВЕНИ, останалите (skeleton/config) ЗЕЛЕНИ."
+                      },
+                      {
+                          "id":  "100.3",
+                          "phase":  "GREEN",
+                          "action":  "Реализирай bootstrap в src/app.js: състояние + render() + потокът на сцената + settings/transport/ambience wiring + toast."
+                      },
+                      {
+                          "id":  "100.4",
+                          "phase":  "DONE",
+                          "action":  "npm test — всичко зелено. Няма console.log в production пътя. Commit с description-а дословно."
+                      }
+                  ],
+        "passes":  true
+    }
 ]

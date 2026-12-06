@@ -34,6 +34,145 @@
 
 <!-- Записите започват под тази линия — най-новият веднага след нея. -->
 
+## [2026-12-06] - Task #100: feat(app): wire auth, scenes, player, settings and ambience into the working dashboard
+
+**Status:** ✅ Complete
+
+**TDD Phase:** RECON → RED → GREEN → DONE
+
+**What was done:**
+- RED: tests/app.test.js — whole page via loadPage(), injected fake fetch/storage/AudioContext/timers; assertions (а)-(е) + device preference, settings (invalid link toast, add scene → 10 buttons), logout. 9 new tests red, 113 existing green.
+- GREEN: src/app.js bootstrap(deps) — single state object, render() with per-panel change keys (poll does not wipe settings input or interrupt slider drags), scene flow per «Потокът на една сцена» (busy → selected/active device, reload devices if none → setShuffle → cached track total → playContext with random offset → active → getPlaybackState), error handling (NO_ACTIVE_DEVICE reloads devices + toast, PREMIUM_REQUIRED toast, NOT_LOGGED_IN → logged-out view, else toast + console.error), poll via setTimer (cleared on logout), transport (403 volume toast), settings wiring through parsePlaylistRef, ambience levels persisted in dnd-synth.ambience, device in dnd-synth.device, 3 s toast. Skeleton text removed; auto-start still guarded by typeof document. Returns { render, settled, state }.
+
+**Verification:**
+- npm test → 122/122 pass (~1.3 s)
+
+**Files modified:**
+- src/app.js
+- tests/app.test.js (new)
+
+**Git commit:** `64da206` — `feat(app): wire auth, scenes, player, settings and ambience into the working dashboard`
+
+---
+
+
+## Task #90 — feat(styles): dark touch-first table layout
+- Added tests/styles.test.js (no external resources, all contract classes, --tap>=56px, .scene min-height, reduced-motion, scenes media query, no data-testid selectors) — RED first, then GREEN.
+- Extended src/styles.css using existing tokens only; always dark; tablet landscape grid areas, phone portrait single column.
+- npm test: 100 pass, 0 fail. Commit: cab1690. Full suite/e2e left to the gate.
+
+
+## [2026-12-06] - Task #70: feat(ambience-engine): procedural rain, wind, fire and drone layers with Web Audio
+
+**Status:** ✅ Complete
+
+**TDD Phase:** RECON → RED → GREEN → DONE
+
+**What was done:**
+- RECON: read the contract stub in src/ambience-engine.js, synth-structure.md (ownership zones, scene flow step 6, red lines), rules/code-rules.md §6.
+- RED: tests/ambience-engine.test.js with a recording fake AudioContext (nodes, connect graph, AudioParam calls, suspended state + resume) and fake timers; 7 assertions failed with the stub's 'not implemented' error.
+- GREEN: createAmbience({ createContext, setTimer?, clearTimer? }) — levels kept and clamped to 0..1 before start; start() creates the context once, resumes if suspended, builds the graph once (white/brown noise buffers, rain bandpass 2500→highpass 800, wind brown→lowpass 500 with 0.08 Hz LFO ±300, fire brown→lowpass 400, drone saw 55 + tri 82.41 ±6 cents → lowpass 240 with 0.05 Hz LFO ±120), ramps masters with setTargetAtTime(level, now, 0.3) (drone ×0.5); rain drops (120-400 ms, bandpass 4-8 kHz, 30 ms envelope) and fire crackles (60-300 ms, highpass 3 kHz, 15 ms, amp 0.2-0.6) via setTimeout chains tracked in a Set; stop() clears timers and ramps masters to 0, keeping context/nodes; unknown layer id throws. No DOM, no storage, no console.
+
+**Verification:**
+- node --test tests/ambience-engine.test.js → 8/8 pass
+- full npm test left to the orchestrator's post-merge gate
+
+**Files modified:**
+- src/ambience-engine.js
+- tests/ambience-engine.test.js (new)
+
+**Git commit:** `302a255` — `feat(ambience-engine): procedural rain, wind, fire and drone layers with Web Audio`
+
+
+## Task #80 — feat(ambience-panel): ambience toggle and per-layer level sliders
+
+- RED: tests/ambience-panel.test.js (toggle state, slider values/missing=0, input→onLevel, click→onToggle, double render) failed against stub.
+- GREEN: src/ambience-panel.js renderAmbience with WeakMap-latest props and delegated click/input listeners bound once.
+- npm test: 36 pass, 0 fail. Files touched: src/ambience-panel.js, tests/ambience-panel.test.js.
+
+
+## [2026-12-06] - Task #10: feat(auth): Spotify PKCE login, token exchange, refresh and logout
+
+**Status:** ✅ Complete
+
+**TDD Phase:** RECON → RED → GREEN → DONE
+
+**What was done:**
+- RED: wrote tests/auth.test.js with 14 specs covering (а)–(е) plus broken/corrupt storage. They use a fake fetch, fakeStorage, fake location/history and Node's real webcrypto. 14 red, the 6 skeleton/config specs green.
+- GREEN: implemented createAuth in src/auth.js, with the frozen JSDoc kept as is. login builds a 64-char verifier (rejection sampling over [A-Za-z0-9-._~]), a 16-hex state and an S256 base64url challenge, then assigns the /authorize URL. handleRedirect returns false without ?code and throws on a state mismatch or missing pkce. Otherwise it POSTs form-urlencoded to /api/token, stores {access_token, refresh_token, expires_at}, removes the pkce key and calls replaceState(null, '', redirectUri). getAccessToken returns null with no session. It refreshes when the token expires within 60 s or on forceRefresh, keeps the rotated refresh_token (the old one if none comes back), and logs out and returns null on a 4xx. Concurrent callers share one refresh request. Additive options: historyImpl, now. Every storage access is in try/catch.
+
+**Verification:**
+- npm test → 20/20 pass (auth 14 + skeleton/config 6)
+- no console.* in src/auth.js; no real network calls in the tests
+
+**Files modified:**
+- src/auth.js
+- tests/auth.test.js
+
+**Git commit:** `3d9f3e3` — `feat(auth): Spotify PKCE login, token exchange, refresh and logout`
+---
+
+
+## Task #60 — feat(settings): scene-to-playlist assignment dialog with paste fallback
+- Implemented renderSettings in src/settings-panel.js: scene rows with select (— няма —, playlists, (линк) fallback), paste input, remove button for custom scenes, 'Нова сцена' form, reset/logout/close buttons.
+- Tests: tests/settings-panel.test.js (9 tests). npm test: 28 pass, 0 fail.
+- Commit: fb5de8c
+
+
+## Task #20 — feat(spotify): Web API client for devices, playback, shuffle and playlists
+
+**Repo:** synth · **Branch:** ralph/task-20 · **Commit:** f144fcf
+
+### Done
+- RED: `tests/spotify.test.js` (14 tests) uses a fake fetch with a Response queue and a getAccessToken stub. It covers (a) getDevices mapping + Bearer, (b) playContext URL/device_id/body, (c) setShuffle state in query, (d) getPlaybackState 204/200/item null, (e) two-page getMyPlaylists, (f) 404 NO_ACTIVE_DEVICE → SpotifyError.reason, (g) 401 → forceRefresh + retry with the new token, (h) 429 Retry-After:1 → sleepImpl(1000) + retry, (i) fields=tracks.total. Extras: no device_id when none is given, a second 401 → throws with no third attempt, null token → NOT_LOGGED_IN, transfer/pause/resume (no body)/volume. 14 red ('not implemented'), 6 skeleton tests green.
+- GREEN: `createSpotify({ getAccessToken, fetchImpl, apiBase = API_BASE, sleepImpl })`. request() builds the URL with URLSearchParams and passes absolute `next` URLs through unchanged. It sets Content-Type only when there is a body and handles the 401/429 retry once each. Errors throw SpotifyError(status, error.reason ?? '', error.message). Device/Playlist/PlaybackState mapping follows the notes.
+
+### Verification
+- `npm test` → 20/20 pass (~1 s). The full gate (`npm ci` + `npm test`) is left to the orchestrator.
+- Red lines: config.js/index.html/package.json/app.js/dom.js untouched; JSDoc contract frozen (no changes); no real network calls in tests; no console.log; no tokens logged.
+
+### Files
+- src/spotify.js
+- tests/spotify.test.js
+
+
+## Task #30 — feat(scenes): scene registry with playlist mapping persisted in localStorage
+
+- parsePlaylistRef (URI, open.spotify.com URL с query/intl префикс, голо 22-знаково id) и createSceneStore (list/get/setPlaylist/addScene/removeScene/reset) в src/scenes.js; DEFAULT_SCENES и JSDoc договорът непроменени.
+- Състояние в паметта, persist в try/catch; счупен storage или повреден JSON не чупят list().
+- tests/scenes.test.js (а)-(ж) + повреден JSON. TDD: 12 червени → всичко зелено (18/18 npm test).
+- Commit 13f7954.
+
+
+## Task #50 — feat(player): device picker, now-playing and transport panels
+
+- Реализирани renderDevices / renderNowPlaying / renderTransport в src/player-panel.js (идемпотентни, един делегиран listener per контейнер, props в WeakMap).
+- tests/player-panel.test.js: 7 теста (рендер, събития, празни състояния, идемпотентност). RED потвърден, после GREEN; npm test: 13/13.
+- Commit: 94e366d
+
+
+## [2026-12-06] - Task #40: feat(scene-grid): touch-first scene buttons with active, busy and unmapped states
+
+**Status:** ✅ Complete
+
+**TDD Phase:** RECON → RED → GREEN → DONE
+
+**What was done:**
+- RED: tests/scene-grid.test.js with 6 tests (a)-(e); 6 new tests failed, 6 existing passed.
+- GREEN: renderSceneGrid in src/scene-grid.js - replaceChildren rendering, aria-pressed on activeId, scene--busy/scene--unmapped, one delegated listener marked by dataset.sceneGridBound reading latest props from a WeakMap, closest('[data-scene]') for clicks on inner spans.
+
+**Verification:**
+- npm test → 12/12 pass
+
+**Files modified:**
+- src/scene-grid.js
+- tests/scene-grid.test.js
+
+**Git commit:** `98716df` — `feat(scene-grid): touch-first scene buttons with active, busy and unmapped states`
+
+---
+
+
 ## 2026-11-27 — Task 10310 (rwclab, gate): board 10 gates
 
 **Commit:** 930eb5d on ralph/task-10310
@@ -6703,6 +6842,16 @@ The earlier attempt failed the verify gate on critical-path → 'Long rest fully
 **Git commit:** `806dadb` — `refactor: extract inline CSS from index.html into styles.css`
 
 ---
+
+
+
+
+
+
+
+
+
+
 
 
 
