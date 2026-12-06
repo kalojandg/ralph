@@ -5,7 +5,7 @@
   "_worktree_fields": "gitRoot = коренът на git репото (оттам се прави `git worktree add`). workSubdir = относителен път ВЪТРЕ в репото до работната директория (празен = коренът). mainBranch = integration branch — ⚠ РАЗЛИЧЕН per repo: hero-sheet e 'master', останалите 'main'.",
   "_verify_field": "verify = POST-MERGE VERIFICATION GATE (swarm). Масив от команди в `location` СЛЕД всеки merge. Зелено → passes:true. Червено/timeout → reset --hard + информиран retry. Липсва/празен → няма gate. Бързите команди първи. Командите НЕ трябва да оставят untracked файлове. ⚠ ПОРТ 45279 е СПОДЕЛЕН от inventory/hero (и spells baseURL) — гейтовете са последователни (ок), но НЕ оставяй ръчен 'npm run serve' да върви по време на swarm run (reuseExistingServer ще тества ГРЕШНОТО приложение).",
   "version": 6,
-  "project": "DnD apps fleet: shared-inventory, hero-sheet, monk_combat_app, spell_app + party-up (greenfield монорепо)",
+  "project": "DnD apps fleet: shared-inventory, hero-sheet, monk_combat_app, spell_app + party-up (greenfield монорепо) + dnd-synth (Spotify дашборд за масата)",
   "repos": {
     "partyup": {
       "location": "D:\\Downloads\\monk\\party-up",
@@ -136,6 +136,23 @@
         "aws_up": "docker compose up -d --build   (aws-emulator + algorithms-worker — НЕ от агент)",
         "e2e": "source aws-emulator/env.sh && npm run e2e   (измерено зелено 13.11.2026: 10.7 с)",
         "forbidden": "ng serve, dotnet run, docker compose up на дълготрайни сървъри — само гейтът и потребителят"
+      }
+    },
+    "synth": {
+      "location": "D:\\Downloads\\monk\\dnd-synth",
+      "gitRoot": "D:\\Downloads\\monk\\dnd-synth",
+      "workSubdir": "",
+      "mainBranch": "develop",
+      "reference": "synth-structure.md",
+      "description": "D&D Synth — дашборд за масата: бутони-сцени сменят Spotify плейлиста на активното устройство (Web API + PKCE в браузъра, Premium), плюс процедурна Web Audio атмосфера. Статично, без build, ES модули; node --test + jsdom. Деплой Pages при push към main; integration branch е develop (човек слива към main).",
+      "verify": [
+        "npm ci --no-audit --no-fund",
+        "npm test"
+      ],
+      "commands": {
+        "test_unit": "npm test   (node --test + jsdom, ~1 с)",
+        "serve": "npm run serve   (127.0.0.1:45276 — НЕ от агент)",
+        "e2e": "няма e2e — всичко върви в jsdom с инжектирани fetch/storage/AudioContext"
       }
     }
   },
